@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SmartShow OS - Professional Edition</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+    <style>
+        :root {
+            --bg-color: #0f172a;
+            --panel-bg: #1e293b;
+            --text-color: #f8fafc;
+            --border-color: #334155;
+            --accent-color: #3b82f6;
+        }
+        [data-theme="light"] {
+            --bg-color: #f1f5f9;
+            --panel-bg: #ffffff;
+            --text-color: #0f172a;
+            --border-color: #cbd5e1;
+            --accent-color: #2563eb;
+        }
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            transition: background-color 0.3s;
+            overflow: hidden;
+            margin: 0;
+        }
+        .laser-pointer { cursor: none !important; }
+        .laser-dot {
+            position: absolute;
+            width: 16px; height: 16px;
+            background: #ef4444; border-radius: 50%;
+            box-shadow: 0 0 20px 10px #ef4444;
+            pointer-events: none; z-index: 10000;
+            display: none;
+        }
+
+        /* ========================================================
+           ✨ 核心修改：放映模式下的高级交互控制
+           ======================================================== */
+        
+        /* 1. 全屏下的纯净背景 */
+        body.in-presentation main {
+            position: fixed !important; inset: 0 !important;
+            width: 100vw !important; height: 100vh !important;
+            padding: 0 !important; background: #000 !important;
+            z-index: 50; display: flex; align-items: center; justify-content: center;
+        }
+
+        /* 2. 隐藏非必要组件 */
+        body.in-presentation header,
+        body.in-presentation footer { display: none !important; }
+
+        /* 3. 侧边栏：放映模式下的感应式浮现 */
+        body.in-presentation aside {
+            position: fixed !important;
+            left: 0; top: 0; bottom: 0;
+            z-index: 100;
+            width: 80px;
+            background: rgba(15, 23, 42, 0.4) !important;
+            backdrop-filter: blur(12px);
+            border-right: 1px solid rgba(255, 255, 255, 0.1);
+            transform: translateX(-100%); /* 默认隐藏 */
+            opacity: 0;
+            transition: all 0.4s cubic-bezier(0.19, 1, 0.22, 1);
+        }
+
+        /* 当鼠标靠近左侧边缘或侧边栏时显示 */
+        body.in-presentation aside:hover,
+        body.in-presentation .aside-trigger:hover + aside {
+            transform: translateX(0);
+            opacity: 1;
+            background: rgba(15, 23, 42, 0.8) !important;
+        }
+
+        /* 侧边栏感应触发区 */
+        .aside-trigger {
+            display: none;
+            position: fixed; left: 0; top: 0; bottom: 0;
+            width: 20px; z-index: 99;
+        }
+        body.in-presentation .aside-trigger { display: block; }
+
+        /* 放映模式下的页码指示（悬浮） */
+        #fullscreenNav {
+            display: none;
+            position: fixed; bottom: 30px; right: 30px;
+            z-index: 60; background: rgba(0,0,0,0.5);
+            backdrop-filter: blur(8px);
+            padding: 8px 16px; border-radius: 20px;
+            border: 1px solid rgba(255,255,255,0.1);
+            color: white; font-family: monospace;
+            opacity: 0.3; transition: opacity 0.3s;
+        }
+        body.in-presentation #fullscreenNav { display: block; }
+        #fullscreenNav:hover { opacity: 1; }
+
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+    </style>
+</head>
+<body class="h-screen w-screen flex flex-col font-sans select-none">
+
+    <div id="laserDot" class="laser-dot"></div>
+
+    <header class="h-14 border-b flex items-center justify-between px-6 z-10" style="background-color: var(--panel-bg); border-color: var(--border-color);">
+        <div class="flex items-center gap-4">
+            <h1 class="text-lg font-bold tracking-wider flex items-center gap-2">
+                <i data-lucide="presentation" class="text-blue-500"></i> SmartShow OS
+            </h1>
+            <label class="flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer transition font-medium">
+                <i class="w-4 h-4" data-lucide="upload-cloud"></i> 导入 PDF / PPTX
+                <input type="file" id="fileInput" accept=".pdf,.pptx,.ppt" class="hidden">
+            </label>
+            <span id="fileName" class="text-xs opacity-60 max-w-40 truncate">等待导入...</span>
+        </div>
+
+        <div class="flex items-center gap-4">
+            <div class="relative flex items-center">
+                <input type="text" id="searchInput" placeholder="搜索关键词..." class="text-xs px-3 py-1.5 pl-8 rounded-lg border focus:outline-none focus:border-blue-500 w-48 transition" style="background: var(--bg-color); border-color: var(--border-color); color: var(--text-color);">
+                <i class="w-3.5 h-3.5 absolute left-2.5 opacity-50" data-lucide="search"></i>
+            </div>
+            <button id="themeToggle" class="p-2 rounded-lg hover:bg-gray-500/10 transition" title="切换主题">
+                <i class="w-4 h-4" data-lucide="sun_moon"></i>
+            </button>
+            <button id="btnExport" class="p-2 rounded-lg hover:bg-gray-500/10 transition" title="导出PDF">
+                <i class="w-4 h-4" data-lucide="download"></i>
+            </button>
+            <div class="text-xs font-mono opacity-80" id="pageIndicator">0 / 0</div>
+        </div>
+    </header>
+
+    <div class="flex-1 flex relative overflow-hidden">
+        
+        <div class="aside-trigger"></div>
+
+        <aside class="w-20 border-r flex flex-col items-center py-4 gap-2 z-10 justify-between shrink-0" style="background-color: var(--panel-bg); border-color: var(--border-color);">
+            <div class="flex flex-col items-center gap-2 w-full px-2" id="toolbar">
+                <button data-mode="presentation" class="w-full py-2.5 rounded-xl flex flex-col items-center text-[10px] font-medium gap-1 text-gray-400 hover:text-blue-500 transition group" title="放映 (F5)">
+                    <i class="w-5 h-5" data-lucide="play"></i>放映
+                </button>
+                <button data-mode="laser" class="w-full py-2.5 rounded-xl flex flex-col items-center text-[10px] font-medium gap-1 text-gray-400 hover:text-red-500 transition" title="激光笔 (L)">
+                    <i class="w-5 h-5" data-lucide="unfold-horizontal"></i>激光笔
+                </button>
+                <button data-mode="brush" class="w-full py-2.5 rounded-xl flex flex-col items-center text-[10px] font-medium gap-1 text-gray-400 hover:text-emerald-500 transition" title="画笔 (P)">
+                    <i class="w-5 h-5" data-lucide="pencil"></i>画笔
+                </button>
+                <button data-mode="eraser" class="w-full py-2.5 rounded-xl flex flex-col items-center text-[10px] font-medium gap-1 text-gray-400 hover:text-amber-500 transition" title="橡皮 (E)">
+                    <i class="w-5 h-5" data-lucide="eraser"></i>橡皮
+                </button>
+                <div class="flex gap-1 w-full px-1">
+                    <button id="btnUndo" class="flex-1 py-1 rounded bg-gray-500/10 hover:text-blue-400"><i class="w-3 h-3 mx-auto" data-lucide="undo-2"></i></button>
+                    <button id="btnRedo" class="flex-1 py-1 rounded bg-gray-500/10 hover:text-blue-400"><i class="w-3 h-3 mx-auto" data-lucide="redo-2"></i></button>
+                </div>
+                <hr class="w-10 my-2 opacity-20">
+                <button id="btnClear" class="w-full py-2 text-[10px] text-gray-400 hover:text-red-500 transition"><i class="w-4 h-4 mx-auto mb-1" data-lucide="trash-2"></i>清屏</button>
+                <button id="btnTimer" class="w-full py-2 text-[10px] text-gray-400 hover:text-cyan-500 transition"><i class="w-4 h-4 mx-auto mb-1" data-lucide="timer"></i>计时器</button>
+            </div>
+            
+            <button id="btnExit" class="w-12 h-12 rounded-2xl flex items-center justify-center bg-red-500/10 text-red-500 hover:bg-red-500 hover:text-white transition">
+                <i class="w-5 h-5" data-lucide="log-out"></i>
+            </button>
+        </aside>
+
+        <div id="subConfigPanel" class="absolute left-22 top-40 p-3 rounded-2xl border shadow-2xl hidden z-[110] flex flex-col gap-3 bg-slate-900/90 backdrop-blur border-slate-700">
+            <div id="brushColors" class="flex gap-2">
+                <div class="w-6 h-6 rounded-full cursor-pointer ring-2 ring-white bg-red-500" data-color="#ef4444"></div>
+                <div class="w-6 h-6 rounded-full cursor-pointer bg-yellow-400" data-color="#facc15"></div>
+                <div class="w-6 h-6 rounded-full cursor-pointer bg-blue-500" data-color="#3b82f6"></div>
+                <div class="w-6 h-6 rounded-full cursor-pointer bg-emerald-500" data-color="#10b981"></div>
+                <div class="w-6 h-6 rounded-full cursor-pointer bg-white" data-color="#ffffff"></div>
+            </div>
+            <input type="range" id="brushSize" min="2" max="30" value="4" class="w-full h-1 bg-slate-700 rounded-lg appearance-none cursor-pointer">
+        </div>
+
+        <main class="flex-1 relative flex items-center justify-center p-12 overflow-auto" id="stageContainer">
+            <div id="fullscreenNav">
+                <span id="fullPageIndicator">1 / 1</span>
+            </div>
+
+            <div id="presentationViewport" class="relative shadow-2xl transition-transform duration-200">
+                <canvas id="pdfCanvas" class="block w-full h-full"></canvas>
+                <canvas id="sketchCanvas" class="absolute top-0 left-0 w-full h-full pointer-events-auto"></canvas>
+            </div>
+
+            <div id="emptyState" class="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-slate-900/60 backdrop-blur-sm">
+                <div class="w-16 h-16 rounded-full bg-blue-500/20 flex items-center justify-center text-blue-500 animate-bounce">
+                    <i data-lucide="file-text"></i>
+                </div>
+                <p class="text-sm font-medium">请导入您的 PDF 或 PPT 演示文稿</p>
+                <div class="flex gap-2 text-[10px] opacity-40">
+                    <kbd class="border px-1.5 rounded">F5</kbd> 放映 
+                    <kbd class="border px-1.5 rounded">←→</kbd> 翻页
+                    <kbd class="border px-1.5 rounded">P</kbd> 画笔
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <footer id="bottomFooter" class="h-28 border-t flex items-center px-4 gap-4 overflow-x-auto no-scrollbar z-10" style="background-color: var(--panel-bg); border-color: var(--border-color);">
+    </footer>
+
+    <div id="timerWidget" class="fixed bottom-32 right-8 p-4 rounded-2xl border shadow-2xl hidden z-50 bg-slate-900/90 backdrop-blur border-slate-700 text-white flex flex-col items-center">
+        <div class="text-3xl font-mono text-cyan-400 mb-2" id="timerDisplay">00:00</div>
+        <div class="flex gap-3 text-xs">
+            <button id="btnTimerStart" class="text-emerald-400">开始</button>
+            <button id="btnTimerPause" class="text-amber-400">暂停</button>
+            <button id="btnTimerReset" class="text-red-400">重置</button>
+        </div>
+    </div>
+
+    <div id="loadingOverlay" class="fixed inset-0 bg-black/90 backdrop-blur-md hidden z-[200] flex flex-col items-center justify-center gap-4 text-white">
+        <div class="w-64 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+            <div id="loadingProgress" class="h-full bg-blue-500 w-0 transition-all"></div>
+        </div>
+        <p class="text-xs font-mono" id="loadingStatus">加载中...</p>
+    </div>
+
+    <script>
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        const state = {
+            pdfDoc: null,
+            pageNum: 1,
+            pageCount: 0,
+            scale: 1.0,
+            currentMode: 'select', 
+            brushColor: '#ef4444',
+            brushSize: 4,
+            pageDrawings: {}, 
+            pageRedoStacks: {},
+            isDrawing: false,
+            timerInterval: null,
+            timerSeconds: 0
+        };
+
+        const fileInput = document.getElementById('fileInput');
+        const pdfCanvas = document.getElementById('pdfCanvas');
+        const sketchCanvas = document.getElementById('sketchCanvas');
+        const pdfCtx = pdfCanvas.getContext('2d');
+        const sketchCtx = sketchCanvas.getContext('2d');
+        const viewport = document.getElementById('presentationViewport');
+
+        lucide.createIcons();
+
+        // 1. 文件导入与解析
+        fileInput.addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            document.getElementById('loadingOverlay').classList.remove('hidden');
+            document.getElementById('fileName').innerText = file.name;
+
+            const reader = new FileReader();
+            reader.onload = async (ev) => {
+                const typedarray = new Uint8Array(ev.target.result);
+                try {
+                    state.pdfDoc = await pdfjsLib.getDocument({data: typedarray}).promise;
+                    state.pageCount = state.pdfDoc.numPages;
+                    state.pageNum = 1;
+                    state.pageDrawings = {};
+                    state.pageRedoStacks = {};
+                    
+                    document.getElementById('emptyState').classList.add('hidden');
+                    await renderPage(1);
+                    buildThumbnails();
+                } catch (err) {
+                    alert("解析失败，请确保是标准的 PDF 文件");
+                }
+                document.getElementById('loadingOverlay').classList.add('hidden');
+            };
+            reader.readAsArrayBuffer(file);
+        });
+
+        // 2. 核心渲染函数
+        async function renderPage(num) {
+            if (!state.pdfDoc) return;
+            state.pageNum = num;
+            
+            // 更新页码显示
+            document.getElementById('pageIndicator').innerText = `${num} / ${state.pageCount}`;
+            document.getElementById('fullPageIndicator').innerText = `${num} / ${state.pageCount}`;
+            
+            const page = await state.pdfDoc.getPage(num);
+            const isFull = document.body.classList.contains('in-presentation');
+            
+            const stage = document.getElementById('stageContainer');
+            const pW = stage.clientWidth - (isFull ? 0 : 80);
+            const pH = stage.clientHeight - (isFull ? 0 : 80);
+            
+            const unscaledVP = page.getViewport({ scale: 1.0 });
+            const fitScale = Math.min(pW / unscaledVP.width, pH / unscaledVP.height) * state.scale;
+            const vp = page.getViewport({ scale: fitScale });
+
+            pdfCanvas.width = sketchCanvas.width = vp.width;
+            pdfCanvas.height = sketchCanvas.height = vp.height;
+            viewport.style.width = vp.width + 'px';
+            viewport.style.height = vp.height + 'px';
+
+            await page.render({ canvasContext: pdfCtx, viewport: vp }).promise;
+            redraw();
+            updateThumbActive();
+        }
+
+        // 3. 翻页逻辑（包含全屏点击）
+        function prevPage() { if (state.pageNum > 1) renderPage(state.pageNum - 1); }
+        function nextPage() { if (state.pageNum < state.pageCount) renderPage(state.pageNum + 1); }
+
+        document.getElementById('stageContainer').addEventListener('click', (e) => {
+            // 如果不是放映模式，或者正在使用画笔/橡皮，则不触发翻页
+            if (!document.body.classList.contains('in-presentation')) return;
+            if (state.currentMode === 'brush' || state.currentMode === 'eraser') return;
+            if (e.target.closest('button')) return;
+
+            const clickX = e.clientX;
+            const screenWidth = window.innerWidth;
+
+            if (clickX < screenWidth * 0.3) {
+                prevPage();
+            } else {
+                nextPage();
+            }
+        });
+
+        // 4. 工具栏控制
+        document.querySelectorAll('#toolbar [data-mode]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const mode = btn.dataset.mode;
+                
+                // 样式重置
+                document.querySelectorAll('#toolbar [data-mode]').forEach(b => b.classList.remove('text-blue-500', 'bg-blue-500/10'));
+                
+                if (state.currentMode === mode && mode !== 'presentation') {
+                    state.currentMode = 'select';
+                    document.getElementById('subConfigPanel').classList.add('hidden');
+                } else {
+                    state.currentMode = mode;
+                    btn.classList.add('text-blue-500', 'bg-blue-500/10');
+                    
+                    if (mode === 'presentation') {
+                        document.body.classList.add('in-presentation');
+                        document.documentElement.requestFullscreen().catch(() => {});
+                        setTimeout(() => renderPage(state.pageNum), 300);
+                    } else if (mode === 'brush' || mode === 'eraser') {
+                        document.getElementById('subConfigPanel').classList.remove('hidden');
+                    } else {
+                        document.getElementById('subConfigPanel').classList.add('hidden');
+                    }
+                }
+
+                document.body.classList.toggle('laser-pointer', state.currentMode === 'laser');
+                if (state.currentMode !== 'laser') document.getElementById('laserDot').style.display = 'none';
+            });
+        });
+
+        // 5. 画笔逻辑
+        function getPos(e) {
+            const rect = sketchCanvas.getBoundingClientRect();
+            return {
+                x: (e.clientX - rect.left) * (sketchCanvas.width / rect.width),
+                y: (e.clientY - rect.top) * (sketchCanvas.height / rect.height)
+            };
+        }
+
+        sketchCanvas.addEventListener('mousedown', (e) => {
+            if (state.currentMode !== 'brush' && state.currentMode !== 'eraser') return;
+            state.isDrawing = true;
+            const pos = getPos(e);
+            
+            if (!state.pageDrawings[state.pageNum]) state.pageDrawings[state.pageNum] = [];
+            state.pageRedoStacks[state.pageNum] = [];
+
+            state.pageDrawings[state.pageNum].push({
+                mode: state.currentMode,
+                color: state.brushColor,
+                size: state.brushSize * (state.currentMode === 'eraser' ? 4 : 1),
+                points: [pos]
+            });
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            if (state.currentMode === 'laser') {
+                const dot = document.getElementById('laserDot');
+                dot.style.display = 'block';
+                dot.style.left = e.clientX - 8 + 'px';
+                dot.style.top = e.clientY - 8 + 'px';
+            }
+
+            if (!state.isDrawing) return;
+            const pos = getPos(e);
+            const actions = state.pageDrawings[state.pageNum];
+            const lastAction = actions[actions.length - 1];
+            lastAction.points.push(pos);
+            redraw();
+        });
+
+        window.addEventListener('mouseup', () => state.isDrawing = false);
+
+        function redraw() {
+            sketchCtx.clearRect(0, 0, sketchCanvas.width, sketchCanvas.height);
+            const actions = state.pageDrawings[state.pageNum] || [];
+            actions.forEach(action => {
+                sketchCtx.beginPath();
+                sketchCtx.strokeStyle = action.color;
+                sketchCtx.lineWidth = action.size;
+                sketchCtx.lineCap = 'round';
+                sketchCtx.lineJoin = 'round';
+                sketchCtx.globalCompositeOperation = action.mode === 'eraser' ? 'destination-out' : 'source-over';
+                
+                const pts = action.points;
+                sketchCtx.moveTo(pts[0].x, pts[0].y);
+                for(let i=1; i<pts.length; i++) sketchCtx.lineTo(pts[i].x, pts[i].y);
+                sketchCtx.stroke();
+            });
+        }
+
+        // 6. 缩略图与快捷键
+        async function buildThumbnails() {
+            const footer = document.getElementById('bottomFooter');
+            footer.innerHTML = '';
+            for (let i = 1; i <= state.pageCount; i++) {
+                const item = document.createElement('div');
+                item.className = "flex-shrink-0 w-32 h-20 bg-slate-800 rounded-lg border-2 border-transparent cursor-pointer overflow-hidden hover:border-blue-500 transition";
+                item.onclick = () => renderPage(i);
+                item.id = `thumb-${i}`;
+                footer.appendChild(item);
+                
+                const page = await state.pdfDoc.getPage(i);
+                const cvs = document.createElement('canvas');
+                const v = page.getViewport({ scale: 0.15 });
+                cvs.width = v.width; cvs.height = v.height;
+                await page.render({ canvasContext: cvs.getContext('2d'), viewport: v }).promise;
+                item.appendChild(cvs);
+            }
+            updateThumbActive();
+        }
+
+        function updateThumbActive() {
+            document.querySelectorAll('#bottomFooter > div').forEach(d => d.classList.replace('border-blue-500', 'border-transparent'));
+            const active = document.getElementById(`thumb-${state.pageNum}`);
+            if (active) active.classList.replace('border-transparent', 'border-blue-500');
+        }
+
+        // 键盘监听
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === ' ' || e.key === 'Enter' || e.key === 'PageDown') nextPage();
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp') prevPage();
+            if (e.key === 'Escape') {
+                document.body.classList.remove('in-presentation');
+                state.currentMode = 'select';
+                setTimeout(() => renderPage(state.pageNum), 300);
+            }
+            if (e.key === 'F5') { e.preventDefault(); document.querySelector('[data-mode="presentation"]').click(); }
+            if (e.key === 'l' || e.key === 'L') document.querySelector('[data-mode="laser"]').click();
+            if (e.key === 'p' || e.key === 'P') document.querySelector('[data-mode="brush"]').click();
+            if (e.key === 'e' || e.key === 'E') document.querySelector('[data-mode="eraser"]').click();
+        });
+
+        // 辅助功能
+        document.getElementById('btnExit').onclick = () => {
+            if (document.fullscreenElement) document.exitFullscreen();
+            document.body.classList.remove('in-presentation');
+            state.currentMode = 'select';
+            setTimeout(() => renderPage(state.pageNum), 300);
+        };
+
+        document.getElementById('btnUndo').onclick = () => {
+            const actions = state.pageDrawings[state.pageNum];
+            if (actions && actions.length > 0) {
+                state.pageRedoStacks[state.pageNum].push(actions.pop());
+                redraw();
+            }
+        };
+
+        document.getElementById('btnRedo').onclick = () => {
+            const redos = state.pageRedoStacks[state.pageNum];
+            if (redos && redos.length > 0) {
+                state.pageDrawings[state.pageNum].push(redos.pop());
+                redraw();
+            }
+        };
+
+        document.getElementById('btnClear').onclick = () => {
+            state.pageDrawings[state.pageNum] = [];
+            redraw();
+        };
+
+        document.getElementById('btnTimer').onclick = () => document.getElementById('timerWidget').classList.toggle('hidden');
+        document.getElementById('btnTimerStart').onclick = () => {
+            if (state.timerInterval) return;
+            state.timerInterval = setInterval(() => {
+                state.timerSeconds++;
+                const m = String(Math.floor(state.timerSeconds/60)).padStart(2,'0');
+                const s = String(state.timerSeconds%60).padStart(2,'0');
+                document.getElementById('timerDisplay').innerText = `${m}:${s}`;
+            }, 1000);
+        };
+        document.getElementById('btnTimerPause').onclick = () => { clearInterval(state.timerInterval); state.timerInterval = null; };
+        document.getElementById('btnTimerReset').onclick = () => {
+            state.timerSeconds = 0; document.getElementById('timerDisplay').innerText = "00:00";
+            clearInterval(state.timerInterval); state.timerInterval = null;
+        };
+
+        document.getElementById('themeToggle').onclick = () => {
+            const t = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+            document.documentElement.setAttribute('data-theme', t);
+        };
+
+        document.getElementById('brushSize').oninput = (e) => state.brushSize = e.target.value;
+        document.querySelectorAll('#brushColors > div').forEach(d => {
+            d.onclick = () => {
+                document.querySelectorAll('#brushColors > div').forEach(x => x.classList.remove('ring-2', 'ring-white'));
+                d.classList.add('ring-2', 'ring-white');
+                state.brushColor = d.dataset.color;
+            };
+        });
+
+        document.getElementById('btnExport').onclick = async () => {
+            const { jsPDF } = window.jspdf;
+            const pdf = new jsPDF('l', 'px', [pdfCanvas.width, pdfCanvas.height]);
+            for(let i=1; i<=state.pageCount; i++) {
+                await renderPage(i);
+                const c = await html2canvas(viewport);
+                if (i > 1) pdf.addPage();
+                pdf.addImage(c.toDataURL('image/jpeg'), 'JPEG', 0, 0, pdfCanvas.width, pdfCanvas.height);
+            }
+            pdf.save('presentation-annotated.pdf');
+        };
+
+        window.onresize = () => renderPage(state.pageNum);
+    </script>
+</body>
+</html>
