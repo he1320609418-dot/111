@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>电影级奇异博士魔法传送门 - 终极修复版</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        body, html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #000000;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        #canvas-container {
+            width: 100%;
+            height: 100%;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 2; /* 确保特效挡在视频前方 */
+            pointer-events: auto; /* 允许鼠标互动 */
+        }
+        /* 修复黑屏：将摄像头画面铺满全屏作为背景背景 */
+        #webcam {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            transform: scaleX(-1); /* 镜像翻转 */
+            z-index: 1;
+            background: #000;
+            object-fit: cover;
+            opacity: 0.35; /* 降低亮度，烘托金色火花的炽热感 */
+        }
+        #ui-panel {
+            position: absolute;
+            top: 25px;
+            left: 25px;
+            z-index: 10;
+            pointer-events: none;
+            color: #ffffff;
+        }
+        .title {
+            font-size: 22px;
+            font-weight: 900;
+            letter-spacing: 2px;
+            background: linear-gradient(45deg, #ff6a00, #eeff00);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            text-transform: uppercase;
+        }
+        .status {
+            font-size: 14px;
+            color: #fff;
+            margin-top: 6px;
+            background: rgba(0,0,0,0.6);
+            padding: 6px 12px;
+            border-radius: 4px;
+            display: inline-block;
+        }
+        #loader {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #ffaa00;
+            font-size: 16px;
+            z-index: 100;
+            text-align: center;
+            font-weight: bold;
+            pointer-events: none;
+            transition: opacity 0.6s ease;
+        }
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 2px solid rgba(255,140,0,0.1);
+            border-top: 2px solid #ff6a00;
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+            margin: 0 auto 12px;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <div id="loader">
+        <div class="spinner"></div>
+        <div>圣殿魔法阵构筑中...</div>
+    </div>
+
+    <video id="webcam" autoplay playsinline></video>
+    <div id="canvas-container"></div>
+
+    <div id="ui-panel">
+        <div class="title">Mystic Portal Engine</div>
+        <div class="status" id="portal-info">正在请求相机... (提示：按键盘【T】键可直接免相机开启传送门)</div>
+    </div>
+
+    <script>
+        const CONFIG = {
+            maxParticles: 80000, 
+            minRadius: 1.0,
+            maxRadius: 3.5,
+            trailHistorySize: 30
+        };
+
+        let scene, camera, renderer, clock;
+        let portalGeometry, portalMaterial, portalParticles;
+        
+        let portalState = 'NONE'; 
+        let portalCenter = new THREE.Vector3(0, 0, 0);
+        let portalRadius = 2.0;
+        let progress = 0.0;
+        let rotationDirection = 1.0; 
+        let collapseProgress = 0.0;
+        let burstFactor = 0.0;
+
+        let gesturePoints = [];
+        let lastAngle = null;
+        let totalRotation = 0.0;
+        let lastTrackingTime = Date.now();
+
+        const uiInfo = document.getElementById('portal-info');
+        const loader = document.getElementById('loader');
+
+        // =========================================================================
+        // 着色器内核 (Velocity-Aligned Stretching)
+        // =========================================================================
+        const PortalShader = {
+            vertexShader: `
+                uniform float uTime;
+                uniform vec3 uCenter;
+                uniform float uRadius;
+                uniform float uProgress;
+                uniform float uDirection;
+                uniform float uState; 
+                uniform float uCollapseProgress;
+                uniform float uBurstFactor;
+
+                attribute vec4 aRandom;      
+                attribute float aBaseAngle;  
+
+                varying vec3 vColor;
+                varying float vAlpha;
+                varying float vAngle;        
+
+                const float PI = 3.14159265359;
+
+                void main() {
+                    float lifeTime = 0.15 + aRandom.y * 0.15; 
+                    float age = mod(uTime + aRandom.x * 10.0, lifeTime);
+                    float ageNormalized = age / lifeTime;
+
+                    float activeArc = uProgress * 2.0 * PI;
+                    bool isActive = aBaseAngle <= activeArc;
+
+                    if (uState == 0.0 || !isActive) {
+                        vAlpha = 0.0;
+                        gl_Position = vec4(9999.0, 9999.0, 9999.0, 1.0);
+                        return;
+                    }
+
+                    float rotSpeed = 14.0 + aRandom.w * 10.0; 
+                    float currentAngle = aBaseAngle + uTime * rotSpeed * uDirection;
+
+                    float thickness = uRadius * 0.20;
+                    float baseR = uRadius + (aRandom.z - 0.5) * thickness;
+                    float currentRadius = baseR;
+
+                    float radialVel = 4.0 + aRandom.w * 5.0; 
+
+                    if (uState == 3.0) {
+                        float scale = 1.0 - uCollapseProgress;
+                        currentRadius = baseR * scale - (ageNormalized * baseR * 0.3 * uCollapseProgress);
+                        currentRadius = max(0.0, currentRadius);
+                        rotSpeed *= (1.0 + uCollapseProgress * 2.0);
+                        currentAngle = aBaseAngle + uTime * rotSpeed * uDirection;
+                        vAlpha = (1.0 - ageNormalized) * (1.0 - uCollapseProgress);
+                    } else {
+                        float totalBurst = uBurstFactor * 14.0 * (1.0 - ageNormalized);
+                        currentRadius += ageNormalized * (radialVel + totalBurst) * 0.22;
+                        vAlpha = (1.0 - ageNormalized) * (0.8 + uBurstFactor * 0.2);
+                    }
+
+                    vec3 pos = vec3(
+                        uCenter.x + cos(currentAngle) * currentRadius,
+                        uCenter.y + sin(currentAngle) * currentRadius,
+                        (aRandom.x - 0.5) * 0.04
+                    );
+
+                    float tx = -sin(currentAngle) * rotSpeed * currentRadius * uDirection;
+                    float ty = cos(currentAngle) * rotSpeed * currentRadius * uDirection;
+                    float rx = cos(currentAngle) * (radialVel + uBurstFactor * 14.0);
+                    float ry = sin(currentAngle) * (radialVel + uBurstFactor * 14.0);
+                    
+                    if(uState == 3.0) {
+                        rx = -cos(currentAngle) * baseR * 3.0;
+                        ry = -sin(currentAngle) * baseR * 3.0;
+                    }
+                    
+                    vAngle = atan(ty + ry, tx + rx);
+
+                    vec3 cWhite  = vec3(1.6, 1.6, 1.3);
+                    vec3 cGold   = vec3(1.0, 0.75, 0.1);
+                    vec3 cOrange = vec3(1.0, 0.3, 0.0);
+                    vec3 cRed    = vec3(0.8, 0.04, 0.0);
+
+                    if (ageNormalized < 0.15) {
+                        vColor = mix(cWhite, cGold, ageNormalized / 0.15);
+                    } else if (ageNormalized < 0.6) {
+                        vColor = mix(cGold, cOrange, (ageNormalized - 0.15) / 0.45);
+                    } else {
+                        vColor = mix(cOrange, cRed, (ageNormalized - 0.6) / 0.4);
+                    }
+
+                    vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+                    gl_Position = projectionMatrix * mvPosition;
+
+                    float baseSize = 2.5 + aRandom.y * 3.0;
+                    gl_PointSize = baseSize * (350.0 / -mvPosition.z) * (1.0 + uBurstFactor * 1.2);
+                }
+            `,
+            fragmentShader: `
+                varying vec3 vColor;
+                varying float vAlpha;
+                varying float vAngle;
+
+                void main() {
+                    if (vAlpha <= 0.02) discard;
+
+                    vec2 uv = gl_PointCoord - vec2(0.5);
+
+                    float cosA = cos(-vAngle);
+                    float sinA = sin(-vAngle);
+                    vec2 rotUv = vec2(
+                        uv.x * cosA - uv.y * sinA,
+                        uv.x * sinA + uv.y * cosA
+                    );
+
+                    rotUv.x *= 0.08; // 极致拉丝压缩
+                    rotUv.y *= 0.85; 
+
+                    float dist = length(rotUv);
+                    if (dist > 0.5) discard;
+
+                    float energyField = pow(1.0 - dist * 2.0, 2.5);
+                    gl_FragColor = vec4(vColor, vAlpha * energyField);
+                }
+            `
+        };
+
+        function initThree() {
+            const container = document.getElementById('canvas-container');
+            scene = new THREE.Scene();
+
+            const aspect = window.innerWidth / window.innerHeight;
+            camera = new THREE.OrthographicCamera(-aspect * 5, aspect * 5, 5, -5, 0.1, 100);
+            camera.position.z = 10;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            container.appendChild(renderer.domElement);
+
+            clock = new THREE.Clock();
+
+            portalGeometry = new THREE.BufferGeometry();
+            const randoms = new Float32Array(CONFIG.maxParticles * 4);
+            const baseAngles = new Float32Array(CONFIG.maxParticles);
+
+            for (let i = 0; i < CONFIG.maxParticles; i++) {
+                randoms[i * 4 + 0] = Math.random(); 
+                randoms[i * 4 + 1] = Math.random(); 
+                randoms[i * 4 + 2] = Math.random(); 
+                randoms[i * 4 + 3] = Math.random(); 
+                baseAngles[i] = Math.random() * Math.PI * 2; 
+            }
+
+            portalGeometry.setAttribute('aRandom', new THREE.BufferAttribute(randoms, 4));
+            portalGeometry.setAttribute('aBaseAngle', new THREE.BufferAttribute(baseAngles, 1));
+            portalGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(CONFIG.maxParticles * 3), 3));
+
+            portalMaterial = new THREE.ShaderMaterial({
+                vertexShader: PortalShader.vertexShader,
+                fragmentShader: PortalShader.fragmentShader,
+                uniforms: {
+                    uTime: { value: 0 },
+                    uCenter: { value: new THREE.Vector3(0, 0, 0) },
+                    uRadius: { value: 2.0 },
+                    uProgress: { value: 0.0 },
+                    uDirection: { value: 1.0 },
+                    uState: { value: 0.0 },
+                    uCollapseProgress: { value: 0.0 },
+                    uBurstFactor: { value: 0.0 }
+                },
+                transparent: true,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+
+            portalParticles = new THREE.Points(portalGeometry, portalMaterial);
+            scene.add(portalParticles);
+
+            window.addEventListener('resize', onWindowResize);
+            setupDebugTriggers();
+        }
+
+        // =========================================================================
+        // 核心智能追踪
+        // =========================================================================
+        function initMediaPipe() {
+            const videoElement = document.getElementById('webcam');
+            const hands = new Hands({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+            });
+
+            hands.setOptions({
+                maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.7
+            });
+            hands.onResults(onHandResults);
+
+            const cameraUtils = new Camera(videoElement, {
+                onFrame: async () => { await hands.send({ image: videoElement }); },
+                width: 640, height: 480
+            });
+            
+            cameraUtils.start().then(() => {
+                loader.style.opacity = 0;
+                setTimeout(() => loader.style.display = 'none', 500);
+            }).catch(()=>{
+                // 没相机时直接解锁界面
+                loader.style.display = 'none';
+                uiInfo.innerText = "未检测到相机。已启用备用调试系统：请用鼠标在屏幕上快速画大圈，或按【T】键！";
+            });
+        }
+
+        function onHandResults(results) {
+            if (portalState === 'DEBUG_STABLE') return; // 如果处于键盘强行演示态，跳过手势
+
+            if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+                handleHandLost();
+                return;
+            }
+
+            const landmarks = results.multiHandLandmarks[0];
+            const wrist = landmarks[0]; 
+            const getDist = (p1, p2) => Math.hypot(p1.x - p2.x, p1.y - p2.y, p1.z - p2.z);
+
+            const isIndexExtended  = getDist(landmarks[8],  wrist) > getDist(landmarks[6],  wrist);
+            const isMiddleExtended = getDist(landmarks[12], wrist) > getDist(landmarks[10], wrist);
+            const isRingExtended   = getDist(landmarks[16], wrist) > getDist(landmarks[14], wrist);
+
+            const isFist = !isIndexExtended && !isMiddleExtended && !isRingExtended; 
+            const isOpenPalm = isIndexExtended && isMiddleExtended && isRingExtended;
+            const isDrawingGesture = isIndexExtended && !isMiddleExtended;
+
+            const aspect = window.innerWidth / window.innerHeight;
+            // 完美绑定拉伸背景坐标
+            const tx = (1.0 - landmarks[8].x - 0.5) * aspect * 10.0; 
+            const ty = (0.5 - landmarks[8].y) * 10.0;
+
+            let now = Date.now();
+            let dt = (now - lastTrackingTime) / 1000.0;
+            if (dt <= 0) dt = 0.001;
+            lastTrackingTime = now;
+
+            if (isFist) {
+                if (portalState === 'STABLE' || portalState === 'DRAWING') {
+                    portalState = 'DISAPPEARING';
+                    collapseProgress = 0.0;
+                }
+                gesturePoints = []; lastAngle = null;
+            } 
+            else if (isOpenPalm) {
+                if (portalState === 'DRAWING') { portalState = 'NONE'; progress = 0; totalRotation = 0; }
+                gesturePoints = []; lastAngle = null;
+            } 
+            else if (isDrawingGesture && portalState !== 'STABLE' && portalState !== 'DISAPPEARING') {
+                trackDrawingLogic(tx, ty, now, dt);
+            }
+        }
+
+        function trackDrawingLogic(tx, ty, now, dt) {
+            gesturePoints.push({ x: tx, y: ty, time: now });
+            if (gesturePoints.length > CONFIG.trailHistorySize) gesturePoints.shift();
+
+            if (gesturePoints.length > 4) {
+                let sumX = 0, sumY = 0;
+                gesturePoints.forEach(p => { sumX += p.x; sumY += p.y; });
+                let cx = sumX / gesturePoints.length;
+                let cy = sumY / gesturePoints.length;
+
+                let lastP = gesturePoints[gesturePoints.length - 2];
+                let speed = Math.hypot(tx - lastP.x, ty - lastP.y) / dt;
+                let currentAngle = Math.atan2(ty - cy, tx - cx);
+                
+                if (lastAngle !== null) {
+                    let angleDelta = currentAngle - lastAngle;
+                    if (angleDelta > Math.PI) angleDelta -= Math.PI * 2;
+                    if (angleDelta < -Math.PI) angleDelta += Math.PI * 2;
+                    if (Math.abs(angleDelta) < 1.2) totalRotation += angleDelta;
+                }
+                lastAngle = currentAngle;
+
+                if (portalState === 'NONE' && speed > 0.4) {
+                    portalState = 'DRAWING';
+                    portalCenter.set(cx, cy, 0);
+                }
+
+                if (portalState === 'DRAWING') {
+                    let currentRadius = gesturePoints.reduce((acc, p) => acc + Math.hypot(p.x - cx, p.y - cy), 0) / gesturePoints.length;
+                    portalRadius = THREE.MathUtils.clamp(currentRadius, CONFIG.minRadius, CONFIG.maxRadius);
+                    rotationDirection = totalRotation >= 0 ? 1.0 : -1.0;
+                    progress = Math.min(Math.abs(totalRotation) / (Math.PI * 2), 1.0);
+
+                    if (progress >= 0.99) {
+                        portalState = 'STABLE';
+                        burstFactor = 1.0; 
+                    }
+                }
+            }
+        }
+
+        function handleHandLost() {
+            lastAngle = null;
+            if (portalState === 'DRAWING') {
+                portalState = 'NONE'; progress = 0; totalRotation = 0; gesturePoints = [];
+            }
+        }
+
+        // =========================================================================
+        // 🛠️ 核心添加：免相机调试后门（点击拖拽或按键）
+        // =========================================================================
+        function setupDebugTriggers() {
+            // 后门 A：按键盘 T 直接展示全成型特效
+            window.addEventListener('keydown', (e) => {
+                if (e.key.toLowerCase() === 't') {
+                    if (portalState !== 'DEBUG_STABLE') {
+                        portalState = 'DEBUG_STABLE';
+                        portalCenter.set(0, 0, 0);
+                        portalRadius = 2.0;
+                        progress = 1.0;
+                        burstFactor = 1.0;
+                    } else {
+                        portalState = 'DISAPPEARING';
+                        collapseProgress = 0.0;
+                    }
+                }
+            });
+
+            // 后门 B：允许直接用鼠标在黑色屏幕上拖拽画圈触发
+            let isMouseDown = false;
+            window.addEventListener('mousedown', () => { 
+                if(portalState==='NONE') { isMouseDown = true; totalRotation=0; lastAngle=null; gesturePoints=[]; }
+            });
+            window.addEventListener('mouseup', () => { isMouseDown = false; if(portalState==='DRAWING') handleHandLost(); });
+            window.addEventListener('mousemove', (e) => {
+                if (!isMouseDown || portalState === 'STABLE' || portalState === 'DEBUG_STABLE') return;
+                const aspect = window.innerWidth / window.innerHeight;
+                const mx = (e.clientX / window.innerWidth - 0.5) * aspect * 10.0;
+                const my = (0.5 - e.clientY / window.innerHeight) * 10.0;
+                trackDrawingLogic(mx, my, Date.now(), 0.016);
+            });
+        }
+
+        // =========================================================================
+        // 渲染驱动
+        // =========================================================================
+        function animate() {
+            requestAnimationFrame(animate);
+
+            let dt = clock.getDelta();
+            if (dt > 0.1) dt = 0.1; 
+            let elapsedTime = clock.getElapsedTime();
+
+            if (burstFactor > 0.0) {
+                burstFactor -= dt * 2.2; 
+                if (burstFactor < 0.0) burstFactor = 0.0;
+            }
+
+            updateUI();
+
+            portalMaterial.uniforms.uTime.value = elapsedTime;
+            portalMaterial.uniforms.uCenter.value = portalCenter;
+            portalMaterial.uniforms.uRadius.value = portalRadius;
+            portalMaterial.uniforms.uBurstFactor.value = burstFactor;
+
+            if (portalState === 'NONE') {
+                portalMaterial.uniforms.uState.value = 0.0;
+                portalMaterial.uniforms.uProgress.value = 0.0;
+            } 
+            else if (portalState === 'DRAWING') {
+                portalMaterial.uniforms.uState.value = 1.0;
+                portalMaterial.uniforms.uProgress.value = THREE.MathUtils.lerp(portalMaterial.uniforms.uProgress.value, progress, 0.2);
+                portalMaterial.uniforms.uDirection.value = rotationDirection;
+            } 
+            else if (portalState === 'STABLE' || portalState === 'DEBUG_STABLE') {
+                portalMaterial.uniforms.uState.value = 2.0;
+                portalMaterial.uniforms.uProgress.value = 1.0;
+                portalMaterial.uniforms.uDirection.value = rotationDirection;
+            } 
+            else if (portalState === 'DISAPPEARING') {
+                portalMaterial.uniforms.uState.value = 3.0;
+                collapseProgress += dt * 2.5; 
+                if (collapseProgress >= 1.0) {
+                    collapseProgress = 1.0;
+                    portalState = 'NONE';
+                    progress = 0;
+                    totalRotation = 0;
+                }
+                portalMaterial.uniforms.uCollapseProgress.value = collapseProgress;
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        function updateUI() {
+            if (portalState === 'NONE') {
+                uiInfo.innerText = "【施法提示】用单食指在镜头前快速画圈，或者直接用鼠标在屏幕上画大圈！";
+                uiInfo.style.color = "#ffaa00";
+            } else if (portalState === 'DRAWING') {
+                uiInfo.innerText = `构建度: ${Math.floor(portalMaterial.uniforms.uProgress.value * 100)}% 正在注入高能拉丝火花...`;
+                uiInfo.style.color = "#ffaa00";
+            } else if (portalState === 'STABLE' || portalState === 'DEBUG_STABLE') {
+                uiInfo.innerText = "传送门完美绽放！(提示: 握拳或再次按【T】键即可向心收敛摧毁)";
+                uiInfo.style.color = "#00ff66";
+            } else if (portalState === 'DISAPPEARING') {
+                uiInfo.innerText = "正在执行向心吸入坍缩算法...";
+                uiInfo.style.color = "#ff3333";
+            }
+        }
+
+        function onWindowResize() {
+            const aspect = window.innerWidth / window.innerHeight;
+            camera.left = -aspect * 5; camera.right = aspect * 5; camera.top = 5; camera.bottom = -5;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        window.addEventListener('DOMContentLoaded', () => {
+            initThree();
+            initMediaPipe();
+            animate();
+        });
+    </script>
+</body>
+</html>
